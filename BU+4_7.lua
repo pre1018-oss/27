@@ -872,10 +872,6 @@ menuScroll.CanvasSize = UDim2.fromOffset(0, 306)
 menuScroll.ZIndex = 201
 menuScroll.Parent = menuPanel
 
-local updateGlowAndShadow
-local isSeatedState
-local ensureJumpReady
-
 local function createIosSwitchRow(yOffset, offText, onText, initialOn, onChanged)
 	local row = Instance.new("Frame")
 	row.Size = UDim2.new(1, -8, 0, 46)
@@ -2119,6 +2115,16 @@ track(UserInputService.JumpRequest:Connect(function()
 	local r = c and c:FindFirstChild("HumanoidRootPart")
 	if c and h and r and h.Health > 0 and not isSeatedState(h, c, r) then
 		ensureJumpReady(h)
+		local now = os.clock()
+		if (now - lastIceJumpTick) > 0.18 then
+			lastIceJumpTick = now
+			h:ChangeState(Enum.HumanoidStateType.Jumping)
+			h.Jump = true
+			local jumpVel = h.UseJumpPower and math.max(h.JumpPower, 50) or 50
+			if r.AssemblyLinearVelocity.Y < jumpVel * 0.75 then
+				r.AssemblyLinearVelocity = Vector3.new(r.AssemblyLinearVelocity.X, jumpVel, r.AssemblyLinearVelocity.Z)
+			end
+		end
 	end
 end))
 
@@ -2415,7 +2421,7 @@ local function attachGlowToChar(tChar)
 	glowRigByChar[tChar] = created
 end
 
-updateGlowAndShadow = function()
+function updateGlowAndShadow()
 	if isDestroyed then
 		clearGlowRigs()
 		clearNearDimHighlights()
@@ -2559,20 +2565,7 @@ local function refreshRideCache(h, c, r)
 	return active
 end
 
-local function hasCarpetOrRideTool(c)
-	if not c then return false end
-	local tool = c:FindFirstChildOfClass("Tool")
-	if not tool then return false end
-	local tn = string.lower(tool.Name)
-	for _, kw in ipairs(RIDE_KEYWORDS) do
-		if string.find(tn, kw, 1, true) then
-			return true
-		end
-	end
-	return false
-end
-
-isSeatedState = function(h, c, r)
+local function isSeatedState(h, c, r)
 	if not h then return false end
 	if h.Sit or (h.SeatPart ~= nil) then return true end
 	local ok, st = pcall(function() return h:GetState() end)
@@ -2632,7 +2625,7 @@ local function isOnIceSurface(c, h, r)
 	return false
 end
 
-ensureJumpReady = function(h)
+local function ensureJumpReady(h)
 	if not h or h.Health <= 0 then return end
 	pcall(function()
 		h:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
@@ -2649,14 +2642,16 @@ end
 
 local function applyIceSlidingAndJumpGuard(c, h, r)
 	if not c or not h or not r or not r:IsA("BasePart") then return end
-	if isSeatedState(h, c, r) or hasCarpetOrRideTool(c) then return end
+	if isSeatedState(h, c, r) then return end
 
 	ensureJumpReady(h)
 	pcall(function()
 		local moveDir = h.MoveDirection
 		local v = r.AssemblyLinearVelocity
-		if isOnIceSurface(c, h, r) then
-			r.AssemblyAngularVelocity = Vector3.zero
+		r.AssemblyAngularVelocity = Vector3.zero
+
+		local onIce = isOnIceSurface(c, h, r)
+		if onIce then
 			if moveDir.Magnitude > 0.05 then
 				local spd = math.max(h.WalkSpeed, 16)
 				local tv = moveDir.Unit * spd
@@ -2667,6 +2662,29 @@ local function applyIceSlidingAndJumpGuard(c, h, r)
 			for _, part in ipairs(c:GetDescendants()) do
 				if part:IsA("BasePart") then
 					part.CustomPhysicalProperties = PhysicalProperties.new(0.7, 2.0, 0.0, 2.0, 1.0)
+				end
+			end
+		end
+
+		-- Override jump lock even if the game sets JumpPower=0, JumpHeight=0, or disables Jumping state
+		local wantsJump = false
+		pcall(function()
+			wantsJump = h.Jump or UserInputService:IsKeyDown(Enum.KeyCode.Space)
+		end)
+		if wantsJump then
+			local now = os.clock()
+			if (now - lastIceJumpTick) > 0.16 then
+				local st = h:GetState()
+				if st == Enum.HumanoidStateType.Running
+					or st == Enum.HumanoidStateType.Landed
+					or st == Enum.HumanoidStateType.GettingUp
+					or math.abs(v.Y) < 3.0 then
+					lastIceJumpTick = now
+					h:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+					h:ChangeState(Enum.HumanoidStateType.Jumping)
+					h.Jump = true
+					local jumpVel = h.UseJumpPower and math.max(h.JumpPower, 50) or 50
+					r.AssemblyLinearVelocity = Vector3.new(r.AssemblyLinearVelocity.X, math.max(r.AssemblyLinearVelocity.Y, jumpVel), r.AssemblyLinearVelocity.Z)
 				end
 			end
 		end
@@ -2746,11 +2764,10 @@ end
 local enforceUprightAndAntiFall
 
 local function stripExternalKnockbackMovers(c, h, r)
-	if not c then return end
-	if isSeatedState(h, c, r) or hasCarpetOrRideTool(c) then return end
 	enforceUprightAndAntiFall(c, h, r)
-	ensureJumpReady(h)
-	applyIceSlidingAndJumpGuard(c, h, r)
+		ensureJumpReady(h)
+		applyIceSlidingAndJumpGuard(c, h, r)
+	if not c then return end
 	for _, inst in ipairs(c:GetDescendants()) do
 		if inst:IsA("BodyVelocity") or inst:IsA("BodyThrust") or inst:IsA("BodyAngularVelocity")
 			or inst:IsA("LinearVelocity") or inst:IsA("VectorForce") or inst:IsA("AngularVelocity") then
@@ -2778,7 +2795,7 @@ end)
 
 enforceUprightAndAntiFall = function(c, h, r)
 	if not c or not h or h.Health <= 0 or not r or not r:IsA("BasePart") then return end
-	if isSeatedState(h, c, r) or hasCarpetOrRideTool(c) then return end
+	if isSeatedState(h, c, r) then return end
 	pcall(function()
 		h.PlatformStand = false
 		h.Sit = false
@@ -2831,7 +2848,7 @@ local baseWalkSpeed = nil
 
 local function enforceAntiFreezeAndZeroSlip(c, h, r)
 	if not c or not h or h.Health <= 0 or not r or not r:IsA("BasePart") then return end
-	if isSeatedState(h, c, r) or hasCarpetOrRideTool(c) then return end
+	if isSeatedState(h, c, r) then return end
 	stripExternalKnockbackMovers(c, h, r)
 	pcall(function()
 		h:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
